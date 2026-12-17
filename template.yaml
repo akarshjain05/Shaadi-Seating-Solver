@@ -1,0 +1,151 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Shaadi Seating Solver. Seats 400 wedding guests (CP-SAT on Lambda), orchestrated by
+  Step Functions, results in DynamoDB, plain-English rules via a Strands agent on Bedrock,
+  frontend on Amplify Hosting.
+
+Parameters:
+  AgentMode:
+    Type: String
+    Default: auto
+    AllowedValues: [auto, "on", "off"]
+    Description: >
+      "auto" uses the Strands agent (Amazon Bedrock) for plain-English rules and falls back to the
+      built-in parser if Bedrock isn't available. "off" always uses the built-in parser.
+  BedrockModelId:
+    Type: String
+    Default: ""
+    Description: >
+      Optional Bedrock model or inference-profile ID for the Strands agent. Leave empty to use the
+      Strands default model. The model must be enabled for your account in the Bedrock console.
+
+Conditions:
+  HasModelId: !Not [!Equals [!Ref BedrockModelId, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- data
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # ---------------------------------------------------------------- orchestration
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command: ["seating.worker.handler"]
+      Architectures: [arm64]
+      MemorySize: 5120 # CP-SAT is multi-threaded; Lambda gives more vCPUs with more memory
+      Timeout: 120
+      Environment:
+        Variables:
+          JOBS_TABLE: !Ref JobsTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+    Metadata:
+      Dockerfile: Dockerfile
+      DockerContext: .
+      DockerTag: python3.13-v1
+
+  SolveStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachine/solve.asl.json
+      DefinitionSubstitutions:
+        WorkerFunctionArn: !GetAtt WorkerFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkerFunction
+
+  # ---------------------------------------------------------------- API
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        # Wide open for the hackathon demo. Tighten AllowOrigins to the Amplify site URL for real use.
+        AllowOrigins: ["*"]
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command: ["seating.lambda_api.handler"]
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 29 # API Gateway's integration limit is 30 s; the Strands agent call is the slowest thing here
+      Environment:
+        Variables:
+          JOBS_TABLE: !Ref JobsTable
+          STATE_MACHINE_ARN: !Ref SolveStateMachine
+          SEATING_AGENT: !Ref AgentMode
+          BEDROCK_MODEL_ID: !If [HasModelId, !Ref BedrockModelId, !Ref "AWS::NoValue"]
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt SolveStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource: "*" # model / inference-profile ARNs differ per region; narrow this once you know yours
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+    Metadata:
+      Dockerfile: Dockerfile
+      DockerContext: .
+      DockerTag: python3.13-v1
+
+  # ---------------------------------------------------------------- frontend
+  AmplifyApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: shaadi-seating
+      Description: Shaadi Seating Solver frontend (manual deployment from scripts/deploy_frontend.sh)
+
+  AmplifyBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt AmplifyApp.AppId
+      BranchName: main
+      Stage: PRODUCTION
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the HTTP API (goes into frontend/config.js)
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  StateMachineArn:
+    Description: The Step Functions state machine (open it in the console to watch a solve)
+    Value: !Ref SolveStateMachine
+  JobsTableName:
+    Value: !Ref JobsTable
+  AmplifyAppId:
+    Value: !GetAtt AmplifyApp.AppId
+  SiteUrl:
+    Description: Frontend URL once scripts/deploy_frontend.sh has run
+    Value: !Sub "https://main.${AmplifyApp.DefaultDomain}"

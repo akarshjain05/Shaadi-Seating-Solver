@@ -1,0 +1,13 @@
+# Only used if you connect a Git repository to Amplify Hosting instead of using
+# scripts/deploy_frontend.sh. The frontend is plain static files: nothing to build.
+# After deploying the API, set API_BASE in frontend/config.js to the ApiUrl stack output.
+version: 1
+frontend:
+  phases:
+    build:
+      commands:
+        - echo "static site, nothing to build"
+  artifacts:
+    baseDirectory: frontend
+    files:
+      - "**/*"

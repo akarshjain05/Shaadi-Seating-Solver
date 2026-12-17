@@ -1,0 +1,138 @@
+{
+  "Comment": "Shaadi Seating Solver: validate, solve (one variant, or two in parallel for a re-plan), explain. Every task is the same Lambda image with a different 'step'. Progress and results are written to DynamoDB by the tasks.",
+  "StartAt": "Validate",
+  "States": {
+    "Validate": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": { "step": "validate", "state.$": "$" }
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "RecordFailure" }],
+      "Next": "IsValid"
+    },
+    "IsValid": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.ok", "BooleanEquals": false, "Next": "RejectedByValidation" }],
+      "Default": "ChooseMode"
+    },
+    "RejectedByValidation": {
+      "Type": "Succeed",
+      "Comment": "The Validate task already recorded the reasons on the job in DynamoDB (status FAILED). The execution itself completed normally."
+    },
+    "ChooseMode": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.request.mode", "StringEquals": "resolve", "Next": "SolveBothWays" }],
+      "Default": "SolveOnce"
+    },
+    "SolveOnce": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "TimeoutSeconds": 150,
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": { "step": "solve", "variant": "primary", "state.$": "$" }
+      },
+      "ResultSelector": { "variant.$": "$.Payload.variant", "result.$": "$.Payload.result" },
+      "ResultPath": "$.single",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "RecordFailure" }],
+      "Next": "Explain"
+    },
+    "SolveBothWays": {
+      "Type": "Parallel",
+      "Comment": "A re-plan runs the minimal-move solve and the from-scratch baseline side by side, so the result can say how many guests the smart plan saved from moving.",
+      "Branches": [
+        {
+          "StartAt": "SolveMinimal",
+          "States": {
+            "SolveMinimal": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "TimeoutSeconds": 150,
+              "Parameters": {
+                "FunctionName": "${WorkerFunctionArn}",
+                "Payload": { "step": "solve", "variant": "minimal", "state.$": "$" }
+              },
+              "OutputPath": "$.Payload",
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SolveScratch",
+          "States": {
+            "SolveScratch": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "TimeoutSeconds": 150,
+              "Parameters": {
+                "FunctionName": "${WorkerFunctionArn}",
+                "Payload": { "step": "solve", "variant": "scratch", "state.$": "$" }
+              },
+              "OutputPath": "$.Payload",
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": "$.results",
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "RecordFailure" }],
+      "Next": "Explain"
+    },
+    "Explain": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "TimeoutSeconds": 60,
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": { "step": "explain", "state.$": "$" }
+      },
+      "ResultSelector": { "ok.$": "$.Payload.ok" },
+      "ResultPath": "$.explained",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "RecordFailure" }],
+      "Next": "Done"
+    },
+    "Done": { "Type": "Succeed" },
+    "RecordFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": { "step": "fail", "state.$": "$", "error.$": "$.error" }
+      },
+      "ResultPath": null,
+      "Next": "JobFailed"
+    },
+    "JobFailed": {
+      "Type": "Fail",
+      "Error": "SeatingJobFailed",
+      "Cause": "A step failed; the reason is stored on the job record."
+    }
+  }
+}

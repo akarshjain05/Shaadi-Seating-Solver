@@ -1,0 +1,14 @@
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.aws-sam
+frontend
+docs
+events
+scripts
+statemachine
+backend/tests
+*.md
+*.zip

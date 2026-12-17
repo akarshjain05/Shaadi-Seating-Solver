@@ -1,0 +1,19 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /api/demo",
+  "rawPath": "/api/demo",
+  "rawQueryString": "",
+  "headers": {
+    "host": "localhost"
+  },
+  "requestContext": {
+    "http": {
+      "method": "GET",
+      "path": "/api/demo",
+      "sourceIp": "127.0.0.1",
+      "protocol": "HTTP/1.1"
+    },
+    "stage": "$default"
+  },
+  "isBase64Encoded": false
+}

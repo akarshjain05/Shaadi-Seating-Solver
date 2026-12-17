@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shaadi seating solver</title>
+  <meta name="description" content="Seat 400 guests at a winter wedding: grandparents out of the draught, wheelchair space, feuding uncles apart, and late RSVPs handled with minimal moves.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Young+Serif&display=swap" rel="stylesheet">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2714%27 fill=%27%231b2048%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%276%27 fill=%27%23f0a21a%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Shaadi seating</h1>
+      <p>Seat the whole wedding around the heaters, the draughts and the family feuds.</p>
+    </div>
+    <dl class="counts" id="counts" aria-label="Wedding size"></dl>
+    <div class="actions">
+      <button id="btn-plan" class="primary" type="button" disabled>Plan seating</button>
+      <button id="btn-csv" type="button" disabled>Download guest list</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main class="layout">
+    <section class="hall" aria-label="Floor plan">
+      <div class="hall-tools">
+        <label class="switch"><input type="checkbox" id="heat" checked> Show warm and draughty zones</label>
+        <ul class="legend" id="legend"></ul>
+      </div>
+      <div class="canvas">
+        <div id="status" class="status" role="status" aria-live="polite" hidden><span class="spin" aria-hidden="true"></span><span id="status-text"></span></div>
+        <svg id="plan" role="group" aria-label="Wedding hall floor plan with 48 tables"></svg>
+      </div>
+    </section>
+
+    <aside class="side" aria-label="Details">
+      <div id="table-card" class="card" hidden></div>
+      <div class="tabs" role="tablist" aria-label="Planner">
+        <button role="tab" id="tab-summary" aria-selected="true" aria-controls="panel" data-tab="summary" type="button">Summary</button>
+        <button role="tab" id="tab-late" aria-selected="false" aria-controls="panel" data-tab="late" type="button">Late RSVP</button>
+        <button role="tab" id="tab-rules" aria-selected="false" aria-controls="panel" data-tab="rules" type="button">Rules</button>
+      </div>
+      <div id="panel" class="panel" role="tabpanel" tabindex="0"></div>
+    </aside>
+  </main>
+
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

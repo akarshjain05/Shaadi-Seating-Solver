@@ -1,0 +1,8 @@
+# Runtime dependencies (versions pinned to what the test suite ran against)
+ortools==9.15.6755
+fastapi==0.168.1
+uvicorn==0.54.0
+pydantic==2.13.5
+mangum==0.22.0
+boto3==1.45.2
+strands-agents==1.70.0

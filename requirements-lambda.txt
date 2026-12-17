@@ -1,0 +1,7 @@
+# What the Lambda container image installs (no uvicorn / test tools; boto3 comes with strands-agents)
+ortools==9.15.6755
+fastapi==0.168.1
+pydantic==2.13.5
+mangum==0.22.0
+strands-agents==1.70.0
+boto3==1.45.2

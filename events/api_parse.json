@@ -1,0 +1,21 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /api/parse",
+  "rawPath": "/api/parse",
+  "rawQueryString": "",
+  "headers": {
+    "host": "localhost",
+    "content-type": "application/json"
+  },
+  "requestContext": {
+    "http": {
+      "method": "POST",
+      "path": "/api/parse",
+      "sourceIp": "127.0.0.1",
+      "protocol": "HTTP/1.1"
+    },
+    "stage": "$default"
+  },
+  "isBase64Encoded": false,
+  "body": "{\"text\": \"Keep Mama ji and Fufa ji at separate tables\", \"use_agent\": false}"
+}
