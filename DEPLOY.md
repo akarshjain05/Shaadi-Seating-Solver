@@ -66,7 +66,7 @@ These run the real Lambda container on your machine (SAM CLI, no AWS account nee
 
 ## Cost
 
-A demo run is small: a solve uses a 5 GB Lambda for roughly 10 to 15 seconds, a re-plan uses two. Lambda, Step Functions, DynamoDB (on-demand), API Gateway and Amplify are covered by the free tier or cost cents at this volume. Bedrock is billed per token; the rule agent uses a few hundred tokens per request.
+A demo run is small: a solve uses a 3 GB Lambda for roughly 10 to 15 seconds, a re-plan uses two. Lambda, Step Functions, DynamoDB (on-demand), API Gateway and Amplify are covered by the free tier or cost cents at this volume. Bedrock is billed per token; the rule agent uses a few hundred tokens per request.
 
 ## Tear down
 

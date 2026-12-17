@@ -49,7 +49,7 @@ Resources:
       ImageConfig:
         Command: ["seating.worker.handler"]
       Architectures: [arm64]
-      MemorySize: 5120 # CP-SAT is multi-threaded; Lambda gives more vCPUs with more memory
+      MemorySize: 3008 # max Lambda memory on new/standard-quota accounts (gives ~2 vCPUs for CP-SAT)
       Timeout: 120
       Environment:
         Variables:
