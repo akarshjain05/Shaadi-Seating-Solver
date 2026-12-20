@@ -80,6 +80,35 @@ def verify(problem: Problem, assignments: dict[str, str]) -> dict[str, Any]:
             soft_total += 1
             soft_met += int(same)
 
+    # 4b. Knowledge-graph rules: companions (hard ones are rules, soft ones are metrics) and affinity.
+    comp_total = comp_met = 0
+    for c in problem.constraints:
+        if c.kind != "companion":
+            continue
+        pa = problem.resolve_party(c.a)
+        if pa is None or pa not in assignments:
+            continue
+        peers = {problem.resolve_party(q) for q in c.group} - {None, pa}
+        met = any(assignments.get(q) == assignments[pa] for q in peers)
+        if c.hard and not met:
+            bad("companion", f"{c.note or c.id}: nobody they know is at {assignments[pa]}", constraint=c.id)
+        comp_total += 1
+        comp_met += int(met)
+    aff_pos = aff_pos_met = aff_neg = aff_neg_hit = 0
+    for c in problem.constraints:
+        if c.kind != "affinity" or not c.b or not c.weight:
+            continue
+        pa, pb = problem.resolve_party(c.a), problem.resolve_party(c.b)
+        if pa is None or pb is None:
+            continue
+        same = assignments.get(pa) is not None and assignments.get(pa) == assignments.get(pb)
+        if c.weight > 0:
+            aff_pos += 1
+            aff_pos_met += int(same)
+        else:
+            aff_neg += 1
+            aff_neg_hit += int(same)
+
     # 5. Metrics for the dashboard.
     total_w = sum(p.weight for p in problem.parties) or 1
     comfort = sum(pm[pid].weight * tm[tid].comfort for pid, tid in assignments.items() if pid in pm and tid in tm)
@@ -117,6 +146,13 @@ def verify(problem: Problem, assignments: dict[str, str]) -> dict[str, Any]:
         "separate_ok": sep_ok,
         "together_pairs": soft_total,
         "together_met": soft_met,
+        "companion_households": comp_total,  # households that should know someone at their table
+        "companion_ok": comp_met,
+        "affinity_pairs": aff_pos,  # graph-derived pairs who'd enjoy sharing a table
+        "affinity_met": aff_pos_met,
+        "feud_spill_pairs": aff_neg,  # relatives of a feuding guest to keep away
+        "feud_spill_shared": aff_neg_hit,
+        "rule_constraints": sum(1 for c in problem.constraints if c.source == "rule"),
         "warm_requests": len(warm_reqs),
         "warm_requests_ok": warm_ok,
         "seat_units_used": seats_used,
@@ -163,6 +199,19 @@ def precheck(problem: Problem) -> list[dict]:
     both_cap = sum(t.capacity for t in problem.venue.tables if t.accessible and t.draught <= limit)
     if both > both_cap:
         issues.append({"kind": "wheelchair_draught", "message": f"Wheelchair parties need {both} seat units at tables that are accessible AND draught-safe, only {both_cap} exist"})
+    warm_min = problem.policy.warm_min
+    warm_need = sum(p.units for p in problem.parties if p.warm_required)
+    warm_cap = sum(t.capacity for t in problem.venue.tables if t.warmth >= warm_min)
+    if warm_need > warm_cap:
+        issues.append({"kind": "warm_capacity", "message": f"Mandatory-warm guests need {warm_need} seat units at warm tables, only {warm_cap} exist"})
+    warm_safe_need = sum(p.units for p in problem.parties if p.warm_required and p.draught_sensitive)
+    warm_safe_cap = sum(t.capacity for t in problem.venue.tables if t.warmth >= warm_min and t.draught <= limit)
+    if warm_safe_need > warm_safe_cap:
+        issues.append({"kind": "warm_draught_capacity", "message": f"Mandatory-warm draught-sensitive guests need {warm_safe_need} seat units at warm draught-safe tables, only {warm_safe_cap} exist"})
+    warm_acc_need = sum(p.units for p in problem.parties if p.warm_required and p.needs_accessible)
+    warm_acc_cap = sum(t.capacity for t in problem.venue.tables if t.warmth >= warm_min and t.accessible and t.draught <= limit)
+    if warm_acc_need > warm_acc_cap:
+        issues.append({"kind": "warm_wheelchair_capacity", "message": f"Mandatory-warm wheelchair guests need {warm_acc_need} seat units at warm accessible draught-safe tables, only {warm_acc_cap} exist"})
 
     for p in problem.parties:
         if not allowed_tables(problem, p):
@@ -178,4 +227,7 @@ def precheck(problem: Problem) -> list[dict]:
                 issues.append({"kind": "separate_same_party", "message": f"{c.note or c.id}: both people are in the same household ({pm[pa].name}), so they can't be separated. Split the household first."})
         elif problem.resolve_party(c.a) is None:
             issues.append({"kind": "unresolved", "message": f"Constraint {c.id} refers to an unknown guest or party", "constraint": c.id})
+    from .rules import find_conflicts  # local import, as above
+
+    issues.extend(find_conflicts(problem))
     return issues

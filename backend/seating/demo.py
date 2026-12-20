@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import random
 
-from .models import Constraint, Guest, Party, Problem
+from .models import Constraint, Guest, Party, Problem, Relation
 from .venue import build_venue
 
 _SURNAMES = [
@@ -155,9 +155,93 @@ def build_demo_problem(seed: int = 7) -> Problem:
                                               note=f"{fam} relatives would like to sit together", source="demo"))
     del pm
 
-    problem = Problem(venue=build_venue(), parties=parties, constraints=constraints)
+    relations = _knowledge_graph(seed, parties, gupta_family, sharma_family, bride_parents, groom_parents)
+    problem = Problem(venue=build_venue(), parties=parties, constraints=constraints, relations=relations)
     assert problem.total_guests == TARGET_GUESTS, problem.total_guests
     return problem
+
+
+# ---- knowledge graph for the demo ----------------------------------------------------------------
+# Uses its own random stream so the guests, households and tables above stay exactly as before.
+_LANG = {"Iyer": "Tamil", "Nair": "Malayalam", "Reddy": "Telugu", "Patel": "Gujarati", "Mehta": "Gujarati",
+         "Singh": "Punjabi", "Bhatia": "Punjabi", "Joshi": "Marathi"}
+_ONLY_REGIONAL = {"Iyer", "Nair", "Reddy"}  # some elders here speak only their home language
+_HOME = {"Iyer": ["Chennai"], "Nair": ["Kochi"], "Reddy": ["Hyderabad"], "Patel": ["Ahmedabad", "Surat"],
+         "Mehta": ["Ahmedabad"], "Singh": ["Amritsar", "Ludhiana"], "Bhatia": ["Ludhiana"], "Joshi": ["Pune"]}
+_TOWNS = ["Delhi", "Jaipur", "Lucknow", "Kanpur", "Indore", "Bhopal", "Agra", "Varanasi"]
+
+
+def _knowledge_graph(seed: int, parties: list[Party], gupta: Party, sharma: Party, bride: Party, groom: Party) -> list[Relation]:
+    rng = random.Random(seed * 7919 + 1)
+    rels: list[Relation] = []
+
+    def rel(kind: str, a: Guest, b: Guest, note: str = "") -> None:
+        rels.append(Relation(id=f"rel-{len(rels) + 1:03d}", kind=kind, a=a.id, b=b.id, note=note, source="demo"))  # type: ignore[arg-type]
+
+    # Attributes: home language, hometown, side of the family.
+    side_of: dict[str, str] = {"Gupta": "bride", "Mehta": "bride", "Sharma": "groom", "Khanna": "groom"}
+    for p in parties:
+        fam = p.family or ""
+        lang = _LANG.get(fam)
+        town = rng.choice(_HOME.get(fam, _TOWNS))
+        p.side = "both" if p.name.startswith("Friends") else side_of.setdefault(fam, rng.choice(["bride", "groom"]))  # type: ignore[assignment]
+        for g in p.guests:
+            g.hometown = town
+            g.languages = ["Hindi"] + ([lang] if lang else [])
+            if lang and fam in _ONLY_REGIONAL and g.age_group == "elder" and rng.random() < 0.6:
+                g.languages = [lang]
+
+    # Storylines. The bride's mother is Mama ji's sister; Bua ji is the groom's father's sister.
+    mama, mami, *gupta_kids = gupta.guests
+    fufa, bua = sharma.guests[0], sharma.guests[1]
+    bride_mother, bride_sib = bride.guests[3], bride.guests[4]
+    groom_father = groom.guests[2]
+    rel("sibling", mama, bride_mother, "Mama ji is the bride's mother's brother")
+    rel("spouse", mama, mami)
+    rel("parent_of", mama, gupta_kids[0])
+    rel("parent_of", bride_mother, bride_sib)  # with the two above, I4 infers the cousins
+    rel("spouse", fufa, bua)
+    rel("sibling", bua, groom_father, "Bua ji is the groom's father's sister")  # I3: Fufa ji is the groom's father's in-law
+    rel("feud", mama, fufa, "The old property dispute")
+    # Fufa ji's brother lives in another Sharma household: R4 keeps him away from Mama ji too.
+    other_sharma = next(p for p in parties if p.family == "Sharma" and p.id != sharma.id and p.guests[0].age_group == "adult")
+    rel("sibling", fufa, other_sharma.guests[0], "Fufa ji's younger brother")
+
+    # Exes: two solo guests from different families.
+    solos = [p for p in parties if p.name.endswith("(solo)")]
+    if len(solos) >= 2:
+        a, b = rng.sample(solos, 2)
+        rel("ex", a.guests[0], b.guests[0], "Broke up last year")
+
+    # Families: households with the same surname are cousins or siblings.
+    by_fam: dict[str, list[Party]] = {}
+    for p in parties:
+        if p.family and not p.name.startswith("Friends") and p.id not in (bride.id, groom.id):
+            by_fam.setdefault(p.family, []).append(p)
+    for plist in by_fam.values():
+        for a, b in zip(plist, plist[1:]):
+            if rng.random() < 0.6:
+                rel(rng.choice(["cousin", "cousin", "sibling"]), a.guests[0], b.guests[0])
+
+    # The couple's friends know each other; a few colleagues across families.
+    friends = [p for p in parties if p.name.startswith("Friends")]
+    for i, p in enumerate(friends):
+        for q in rng.sample(friends[:i] + friends[i + 1:], min(2, len(friends) - 1)):
+            rel("friend", rng.choice(p.guests), rng.choice(q.guests))
+    adults = [(p, g) for p in parties for g in p.guests if g.age_group == "adult"]
+    for _ in range(15):
+        (pa, ga), (pb, gb) = rng.sample(adults, 2)
+        if pa.id != pb.id:
+            rel("colleague", ga, gb)
+    return rels
+
+
+def demo_late_relations() -> list[Relation]:
+    """How the late Kapoor family connects to the wedding: Vivek is the groom's mother's brother."""
+    groom_mother = next(p for p in build_demo_problem().parties if p.name.startswith("Groom's parents")).guests[3]
+    return [Relation(id="rel-late-1", kind="sibling", a="g-late-3", b=groom_mother.id, note="Vivek Kapoor is the groom's mother's brother", source="demo"),
+            Relation(id="rel-late-2", kind="parent_of", a="g-late-3", b="g-late-5", source="demo"),
+            Relation(id="rel-late-3", kind="spouse", a="g-late-3", b="g-late-4", source="demo")]
 
 
 def demo_late_party() -> Party:

@@ -31,6 +31,8 @@ class Guest(BaseModel):
     age_group: AgeGroup = "adult"
     wheelchair: bool = False
     note: str = ""
+    languages: list[str] = Field(default_factory=list)  # knowledge-graph attribute, e.g. ["Tamil"]
+    hometown: Optional[str] = None  # knowledge-graph attribute
 
     @property
     def units(self) -> int:
@@ -53,6 +55,7 @@ class Party(BaseModel):
     warm_boost: int = 1  # set by soft "somewhere warm" requests
     warm_required: bool = False  # set by mandatory "must be warm" requests
     late: bool = False  # RSVPed after the plan was first solved
+    side: Optional[Literal["bride", "groom", "both"]] = None  # whose guest this household is
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -120,7 +123,12 @@ class Venue(BaseModel):
     aisle_y: Optional[float] = None  # y of the main aisle, purely for drawing
 
 
-ConstraintKind = Literal["separate", "together", "warm", "pin", "accessible", "cold_sensitive"]
+ConstraintKind = Literal[
+    "separate", "together", "warm", "pin", "accessible", "cold_sensitive",
+    # inferred from the guest knowledge graph (see seating/rules.py)
+    "affinity",  # soft: reward (weight > 0) or penalty (weight < 0) when a and b share a table
+    "companion",  # a should share a table with at least one party in `group`
+]
 
 
 class Constraint(BaseModel):
@@ -133,7 +141,29 @@ class Constraint(BaseModel):
     table: Optional[str] = None
     hard: bool = True
     note: str = ""
-    source: Literal["demo", "user", "nl"] = "user"
+    source: Literal["demo", "user", "nl", "rule"] = "user"
+    weight: Optional[int] = None  # affinity / soft companion strength
+    group: list[str] = Field(default_factory=list)  # companion candidates (party ids)
+    derived_from: list[str] = Field(default_factory=list)  # provenance: rule id + facts that fired it
+
+
+RelationKind = Literal[
+    "spouse", "parent_of", "sibling", "cousin", "in_law", "friend", "colleague", "feud", "ex",
+]
+SYMMETRIC_RELATIONS = {"spouse", "sibling", "cousin", "in_law", "friend", "colleague", "feud", "ex"}
+
+
+class Relation(BaseModel):
+    """An edge in the guest knowledge graph. `a` / `b` are guest ids or party ids.
+    For parent_of, a is the parent and b the child."""
+
+    id: str
+    kind: RelationKind
+    a: str
+    b: str
+    note: str = ""
+    source: Literal["demo", "user", "nl", "inferred"] = "user"
+    derived_from: list[str] = Field(default_factory=list)
 
 
 class Policy(BaseModel):
@@ -141,12 +171,21 @@ class Policy(BaseModel):
     warm_min: float = 0.5  # what "somewhere warm" means when we verify it
     w_together: int = 250  # reward for each satisfied soft "sit together"
     warm_boost: int = 6  # multiplier for a "must be warm" request
+    # --- knowledge-graph rules (seating/rules.py) ---
+    rules_off: list[str] = Field(default_factory=list)  # rule ids to switch off, e.g. ["R7"]
+    w_affinity: int = 150  # reward for a pair with affinity 1.0 sharing a table (kept below w_together: stated beats inferred)
+    w_companion: int = 200  # reward for each household that has someone it knows at its table
+    w_feud_spill: int = 500  # penalty when a feud spills over to a relative (rule R4)
+    affinity_top_k: int = 6  # keep each household's strongest positive edges only
+    affinity_min: float = 0.25  # ignore weaker pairs
+    common_languages: list[str] = Field(default_factory=lambda: ["Hindi", "English"])
 
 
 class Problem(BaseModel):
     venue: Venue
     parties: list[Party]
     constraints: list[Constraint] = Field(default_factory=list)
+    relations: list[Relation] = Field(default_factory=list)  # guest knowledge graph edges
     policy: Policy = Field(default_factory=Policy)
 
     # -- lookups -----------------------------------------------------------

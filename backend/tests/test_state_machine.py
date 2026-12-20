@@ -108,14 +108,36 @@ def test_a_crashing_task_is_caught_and_recorded_then_the_execution_fails():
 
 
 def test_demo_wedding_payload_fits_step_functions_limits():
-    from seating.demo import build_demo_problem
+    from seating.demo import build_demo_problem, demo_late_party, demo_late_relations
     from seating.pipeline import step_validate
     from seating.store import MemoryStore
 
     store = MemoryStore()
     store.create("big")
-    req = SolveRequest(problem=build_demo_problem(), time_limit=3).model_dump(mode="json")
+    p = build_demo_problem()
+    prev = {x.id: "T01" for x in p.parties}
+    req = SolveRequest(
+        mode="resolve",
+        problem=p,
+        previous=prev,
+        add_parties=[demo_late_party()],
+        add_relations=demo_late_relations(),
+        time_limit=12,
+    ).model_dump(mode="json")
+    init_size = len(json.dumps({"job_id": "big", "request": req}).encode())
+    assert init_size < 200 * 1024, f"execution input is {init_size} bytes; the Step Functions limit is 256 KiB"
+
     state = step_validate({"job_id": "big", "request": req}, store)
     assert state["ok"]
-    size = len(json.dumps({"job_id": "big", "request": req}).encode())
-    assert size < 200 * 1024, f"execution input is {size} bytes; the Step Functions limit is 256 KiB"
+    val_size = len(json.dumps(state).encode())
+    assert val_size < 200 * 1024, f"post-validate state is {val_size} bytes; the Step Functions limit is 256 KiB"
+    assert not any(c["source"] == "rule" for c in state["request"]["problem"]["constraints"])
+    assert not any(r["source"] == "inferred" for r in state["request"]["problem"]["relations"])
+
+    # Simulate the Parallel state output entering Explain.
+    state["results"] = [
+        {"variant": "minimal", "result": {"status": "FEASIBLE", "assignments": prev, "objective": 85000.0, "best_bound": None, "wall_time": 2.0, "n_vars": 500, "message": "", "stats": {"mode": "incremental"}}},
+        {"variant": "scratch", "result": {"status": "FEASIBLE", "assignments": prev, "objective": 81000.0, "best_bound": None, "wall_time": 3.0, "n_vars": 500, "message": "", "stats": {"lns_steps": 10}}},
+    ]
+    post_parallel_size = len(json.dumps(state).encode())
+    assert post_parallel_size < 200 * 1024, f"post-parallel state is {post_parallel_size} bytes; the Step Functions limit is 256 KiB"

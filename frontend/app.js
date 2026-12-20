@@ -428,7 +428,24 @@
       ${state.pendingRules ? `<div class="banner info" style="margin:12px 0 0">New rules are waiting. <button class="small primary" data-act="apply-rules" type="button" ${state.plan ? "" : "disabled"}>Apply with the fewest moves</button></div>` : ""}
       <h3>Rules in this plan</h3>
       <ul class="rule-list">${listed.map(ruleItem).join("") || '<li><span class="muted">No special rules yet.</span></li>'}</ul>
-      ${soft ? `<p class="muted">Plus ${soft} family preferences to sit together, which the planner honours when it can.</p>` : ""}`;
+      ${soft ? `<p class="muted">Plus ${soft} family preferences to sit together, which the planner honours when it can.</p>` : ""}
+      ${inferenceHtml()}`;
+  }
+
+  // What the rule engine inferred from the guest knowledge graph (shown after a plan exists).
+  function inferenceHtml() {
+    const inf = state.result && state.result.inference;
+    if (!inf) return "";
+    const view = state.view || state.problem;
+    const derived = (view.constraints || []).filter((c) => c.source === "rule");
+    const hard = derived.filter((c) => c.hard);
+    const m = state.result.verify && state.result.verify.metrics;
+    const fired = inf.rules.filter((r) => r.fired > 0);
+    return `<h3>Inferred from the guest graph</h3>
+      <p class="muted">${inf.inferred_relations} relations inferred, ${inf.derived_constraints} constraints derived.${m ? ` ${m.companion_ok} of ${m.companion_households} households know someone at their table; ${m.affinity_met} of ${m.affinity_pairs} related pairs share a table.` : ""}</p>
+      <ul class="rule-list">${fired.map((r) => `<li><span><strong>${esc(r.id)}</strong> ${esc(r.name)} <span class="tag">${r.fired}</span><br><span class="muted">${esc(r.description)}</span></span></li>`).join("")}</ul>
+      ${hard.length ? `<h3>Hard rules the graph added</h3><ul class="rule-list">${hard.map((c) => `<li><span>${esc(c.note)} <span class="tag">${esc(c.derived_from[0] || "rule")}</span></span></li>`).join("")}</ul>` : ""}
+      ${inf.skipped.length ? `<p class="muted">${inf.skipped.map((x) => esc(x.message)).join("<br>")}</p>` : ""}`;
   }
 
   // ---- actions --------------------------------------------------------------------------------

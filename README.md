@@ -17,6 +17,41 @@ Built for **WeMakeDevs x AWS Winter Hacks** (Dec 17-20, 2026) by team **Khatta M
 
 On the demo wedding (400 guests, 110 households, 48 tables), a late family of six with a wheelchair user typically moves **under 20 guests**, against **about 350** if you re-plan from scratch. Numbers vary a little from run to run because the solver is time-limited and multi-threaded.
 
+## Guest knowledge graph + rules
+
+Guests, households, languages, hometowns and sides of the family form a knowledge graph (`backend/seating/kg.py`), with typed edges between guests: spouse, parent_of, sibling, cousin, in_law, friend, colleague, feud, ex. A forward-chaining rule engine (`backend/seating/rules.py`) works in two stages:
+
+| Stage | Rules |
+| --- | --- |
+| Infer new relations | I1 siblings of siblings, I2 same parent means siblings, I3 a spouse's sibling is an in-law, I4 parents' siblings' children are cousins |
+| Turn the graph into constraints | R1 spouses together (hard), R2 young children with a parent (hard), R3 feud means apart (hard), R4 a feud spills over to the feuding guest's spouse and siblings (soft penalty), R5 exes apart (hard), R6 relation strength + shared language/hometown means affinity (soft, top-k per household), R7 a guest who speaks no common language gets a table-mate who speaks theirs, R8 no household seated among strangers |
+
+Every derived constraint carries `derived_from` (rule id + the facts that fired it), so `POST /api/graph {"explain": "rule-002"}` traces it back to what the planner actually said. Rules that contradict each other (for example spouses who are also exes) are caught before solving, with the chain of rules behind the conflict. Rules can be switched off per wedding (`policy.rules_off`) and their weights tuned on `Policy`. Inferred weights are kept below the planner's own "sit together" requests, so what the planner states outranks what the graph guesses.
+
+The solver adds two kinds of terms: pair affinity (reward or penalty when two households share a table) and companions (a household has at least one household it knows at its table). A greedy plan plus move/swap local search on the same objective warm-starts CP-SAT.
+
+On the demo wedding, 97-98 of 110 households end up with someone they know at their table (about 66-76 without the graph). The trade-off is fewer of the planner's 71 soft "same family" pairs at one table (about 20-25, down from 37-41). Tune `w_affinity` / `w_companion` to shift it.
+
+## How the 12 seconds are spent
+
+1. **Warm start** (about 0.3 s): greedy placement that grows outwards along the strongest graph links, then move/swap local search on the solver's exact objective. If a household can't be seated (say a big family that needs a full aisle table), a small CP-SAT repair frees room around it.
+2. **Large neighbourhood search (LNS)** for the rest: free the households at about 5 tables chosen from the guest graph (an unhappy household plus its relatives' tables, sometimes random), re-solve just those exactly with CP-SAT in about 0.35 s, and keep the result if the whole plan improves. About 40 of these fit in 12 s.
+3. **Re-plans are incremental**: a late RSVP or a new rule re-solves only the affected households, the tables they could best use and a few tables with spare seats, so the rest of the hall stays fixed. It widens once, then falls back to a full solve.
+
+An optional whole-hall CP-SAT solve with each household limited to its best tables (`main_share`, `candidates_k`) is still in the code, but tuning showed LNS uses the time better at 12-30 s, so it's off by default. Settings live on `SolverConfig`. `python scripts/tune.py` compares configurations, and `python scripts/tune.py v1` runs the old solver for comparison.
+
+Demo wedding with all graph rules on (2 vCPUs, the same as the Lambda; higher is better):
+
+| | Score | Family pairs together | Households that know someone at their table | Related pairs together |
+| --- | --- | --- | --- | --- |
+| Old solver, 12 s | 77,468 | 22-24 / 71 | 90-98 / 110 | 50-65 / 327 |
+| Old solver, 30 s | 79,050 | 27 | 97 | 60 |
+| **New solver, 3 s** | **81,056** | | | |
+| New solver, 6 s | 82,663 | | | |
+| **New solver, 12 s** | **85,566** | 39-43 | 98-103 | 67-71 |
+
+Late RSVP (the Kapoor family): 0.05-3 s instead of about 12.5 s, moving the same or fewer guests. The whole job, including the from-scratch comparison, takes about 4 s instead of 10 s.
+
 ## Where AWS fits
 
 ```mermaid
@@ -105,7 +140,7 @@ Verified in development: the solver and every rule on the full 400-guest wedding
 - Households are the unit placed, so two people in the same household can't be kept apart (the planner tells you).
 - Table warmth is a simple distance model of the heaters, doors and windows, not a thermal simulation.
 - The demo hall and guests are generated. There is no login; the API is open, which is fine for a demo and not for production.
-- Solving is time-limited (12 s by default), so plans are very good rather than provably optimal.
+- Solving is time-limited (12 s by default), so plans are very good rather than provably optimal. Results vary a little between runs (about ±1%).
 
 ## Licence
 

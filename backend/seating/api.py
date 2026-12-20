@@ -19,9 +19,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .agent import agent_enabled, parse_request
-from .demo import build_demo_problem, demo_late_party
-from .models import Party, Problem
+from .demo import build_demo_problem, demo_late_party, demo_late_relations
+from .kg import GuestGraph
+from .models import Party, Problem, Relation
 from .pipeline import SolveRequest, new_job_id
+from .rules import apply_rules, explain_constraint
 from .runner import LocalRunner, Runner, StepFunctionsRunner
 from .store import DynamoStore, JobStore, MemoryStore
 
@@ -35,9 +37,15 @@ class ResolveBody(BaseModel):
     problem: Problem
     previous: dict[str, str]
     add_parties: list[Party] = Field(default_factory=list)
+    add_relations: list[Relation] = Field(default_factory=list)  # how late RSVPs connect to the guest graph
     remove_party_ids: list[str] = Field(default_factory=list)
     move_penalty: int = 500
     time_limit: float = 12.0
+
+
+class GraphBody(BaseModel):
+    problem: Optional[Problem] = None  # defaults to the demo wedding
+    explain: Optional[str] = None  # a constraint id, e.g. "rule-002", to trace back to stated facts
 
 
 class ParseBody(BaseModel):
@@ -67,7 +75,17 @@ def create_app(store: Optional[JobStore] = None, runner: Optional[Runner] = None
         return {
             "problem": build_demo_problem().model_dump(mode="json"),
             "late_party": demo_late_party().model_dump(mode="json"),
+            "late_relations": [r.model_dump(mode="json") for r in demo_late_relations()],
         }
+
+    @app.post("/api/graph")
+    def graph(body: GraphBody) -> dict:
+        """The guest knowledge graph, the rules that fired, and (optionally) why a constraint exists."""
+        problem, report = apply_rules(body.problem or build_demo_problem())
+        out = {"graph": GuestGraph.build(problem).to_dict(), "inference": report}
+        if body.explain:
+            out["explanation"] = explain_constraint(problem, body.explain)
+        return out
 
     def _submit(request: dict, mode: str) -> dict:
         job_id = new_job_id()
@@ -91,6 +109,7 @@ def create_app(store: Optional[JobStore] = None, runner: Optional[Runner] = None
             problem=body.problem,
             previous=body.previous,
             add_parties=body.add_parties,
+            add_relations=body.add_relations,
             remove_party_ids=body.remove_party_ids,
             move_penalty=body.move_penalty,
             time_limit=body.time_limit,

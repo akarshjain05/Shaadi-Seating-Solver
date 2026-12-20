@@ -24,29 +24,35 @@ Move a heater and the whole map changes. These constants are calibrated so the d
 
 **Variables.** `x[p, t]` is 1 when household `p` sits at table `t`. Only legal pairs get a variable: wheelchair households only get aisle tables, households with elders (or wheelchair users, or anyone flagged cold-sensitive) only get tables with `draught <= 0.30`, mandatory-warm households only get `warmth >= 0.5`, pinned households only their table. That pruning removes most candidate pairs before search starts.
 
-**Hard constraints.** Each household at exactly one table; seat units at a table never exceed its capacity; `separate` pairs never share a table; hard `together` pairs always do.
+**Hard constraints.** Each household at exactly one table; seat units at a table never exceed its capacity; `separate` pairs never share a table; hard `together` pairs always do; hard `companion` rules ensure at least one known peer is at the table.
 
 **Objective (maximise).**
 
 ```
   sum  weight(p) * round(100 * comfort(t)) * x[p, t]       comfort for the people who feel the cold
 + 250 * (soft "sit together" pairs at the same table)       family togetherness
++ w_affinity * (graph-derived pair affinities / R4 penalty) guest knowledge graph (rules R4, R6)
++ w_companion * (households with someone they know)         language buddy / non-stranger (rules R7, R8)
 + 500 * (guests who stay at their previous table)           re-plan only: the cost of moving someone
 ```
 
-`weight(p)` is the sum of guest priorities (elder 3, child 2, adult 1, wheelchair user at least 3), multiplied by 6 for a soft "somewhere warm" request. Solver settings: `relative_gap_limit` 0.5%, 4 to 8 workers, a time limit (12 s by default, capped at 60 s; the from-scratch baseline is capped at 10 s), and the previous plan passed as a hint on re-plans.
+`weight(p)` is the sum of guest priorities (elder 3, child 2, adult 1, wheelchair user at least 3), multiplied by 6 for a soft "somewhere warm" request.
 
-**Quality.** On the demo wedding the comfort part of the objective reaches roughly 96% of a relaxed upper bound (which ignores the hard rules), after about 5 s. The remaining time mostly improves how many families sit together. The CP-SAT bound itself is loose because of the togetherness variables, so we don't claim provable optimality.
+**How the budget is spent.**
+- Up to 40 households (`small_problem`): full exact CP-SAT solve (`status: "OPTIMAL"` when proved within the time limit).
+- Above 40 households (including the 110-household demo wedding): `main_share = 0.0` skips a whole-hall CP-SAT pass in favour of:
+  1. Greedy graph-growing warm start + move/swap local search on the exact objective (with local CP-SAT repair if needed).
+  2. Large neighbourhood search (LNS): repeatedly frees ~5 tables chosen from unhappy households and their graph neighbours (plus up to 2 empty tables), re-solves each submodel exactly with CP-SAT (`0.35 s` cap), and accepts improvements.
+
+**Quality.** Because LNS runs over subproblems, `best_bound` is `None` for the full objective on large weddings and we don't claim provable global optimality. Every solve reports `comfort_objective`, a provably valid `comfort_upper_bound` (tighter of per-party best allowed table and the global-capacity rearrangement bound), and `comfort_gap_pct` in `result.stats`.
 
 ## Late RSVPs
 
-A re-plan runs the same model with the previous plan as a hint plus the stay-put reward. The state machine also runs a from-scratch solve in parallel (no reward) as a baseline; the result reports both move counts. On the demo wedding, a family of six with a wheelchair user moves roughly 8 to 17 guests against roughly 350 to 375 from scratch.
-
-We tried a "how much may we disturb guests" control (penalties from 10 to 800 per guest). It made no useful difference: the warm aisle tables are already held by equally needy households, so there's nothing to trade. We removed it rather than ship a slider that does nothing.
+A re-plan runs `resolve_incremental`, which finds affected households (new arrivals, broken hard rules, over-full tables, unmet planner rules) and re-solves only the tables around them (`region_tables = 4`, widened to `12` if the change doesn't fit or still displaces existing guests, falling back to a full minimal-move solve if needed). Candidate table ranking boosts genuinely open seats using `move_penalty`, so open aisle tables outrank full warm tables when they avoid displacing seated families. The state machine runs a from-scratch solve in parallel (`scratch`, capped at `3.0 s` as a move-count baseline); the result reports both move counts. On the demo wedding, a family of six with a wheelchair user typically moves under 20 guests against roughly 350 from scratch.
 
 ## Independent verification (`verify.py`)
 
-After each solve, a separate function re-reads the assignments without using any solver state and checks: everyone seated once, capacity, wheelchair access, draught limit, mandatory-warm, pins, keep-apart pairs, hard together. It also computes the metrics on screen. `precheck` runs before solving and explains impossible requests in plain words ("Wheelchair households need 30 seat units at accessible and draught-safe tables, only 20 exist", or "both people are in the same household, so they can't be separated").
+After each solve, a separate function re-reads the assignments without using any solver state and checks: everyone seated once, capacity, wheelchair access, draught limit, mandatory-warm, pins, keep-apart pairs, hard together, and hard companions. It also computes the metrics on screen. `precheck` runs before solving and explains impossible requests in plain words (capacity, wheelchair/draught/warm intersections, same-household separations, rule contradictions, and glued clusters that exceed table capacity or have no single legal table).
 
 ## Pipeline
 
@@ -54,9 +60,9 @@ After each solve, a separate function re-reads the assignments without using any
 
 | Step | Does |
 | --- | --- |
-| `validate` | Parse the request, apply adds/removals for a re-plan, size limits, `precheck`. On failure records `FAILED` plus reasons. |
-| `solve` (`primary`, `minimal`, `scratch`) | Run CP-SAT. Returns `{variant, result}`. |
-| `explain` | Verify the plan, diff against the previous plan, write the narrative, store `DONE` plus the result. |
+| `validate` | Parse the request, apply adds/removals for a re-plan, strip any previously derived rule/inferred entries, run `apply_rules` + `precheck`, and pass only the compact base problem forward so Step Functions state stays well under 256 KiB. On failure records `FAILED` plus reasons. |
+| `solve` (`primary`, `minimal`, `scratch`) | Recompute `apply_rules` deterministically, then run the solver. Returns `{variant, result}`. |
+| `explain` | Recompute `apply_rules`, verify the plan, diff against the previous plan, write the narrative, store `DONE` plus the result (including inferred relations and derived rules for the UI). |
 | `fail` | Record a failure from a caught Step Functions error. |
 
 On AWS, `statemachine/solve.asl.json` calls `seating.worker.handler` for each step (Validate, Choice, SolveOnce or a Parallel of SolveMinimal and SolveScratch, Explain, with a Catch to RecordFailure). Locally, `run_local` calls the same functions in the same order from a thread. Job state lives in `DynamoStore` on AWS and `MemoryStore` locally (same interface). Results are stored as JSON strings because DynamoDB's SDK rejects Python floats.
@@ -72,7 +78,7 @@ On AWS, `statemachine/solve.asl.json` calls `seating.worker.handler` for each st
 | `GET /api/jobs/{id}` | `{status, step, result \| errors}`; statuses `QUEUED`, `VALIDATING`, `SOLVING`, `EXPLAINING`, `DONE`, `FAILED` |
 | `POST /api/parse` | `{text, problem, use_agent}` returns constraints, unresolved phrases, and which parser answered |
 
-The client sends the whole problem each time (about 70 KB), so the API is stateless apart from jobs. Execution input stays well under Step Functions' 256 KiB limit; a test checks it.
+The client sends the whole problem each time (about 105 KB for the demo wedding before rules); `step_validate` strips any previously derived rule/inferred entries so Step Functions state stays around 110–125 KB (well under the 256 KiB limit), and `solve` / `explain` recompute `apply_rules()` deterministically. A test checks the post-validate and post-parallel payload sizes.
 
 ## The Strands agent (`agent.py`)
 

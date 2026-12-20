@@ -23,7 +23,8 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, ValidationError
 
 from .explain import diff_plans, narrative
-from .models import Party, Problem
+from .models import Party, Problem, Relation
+from .rules import apply_rules
 from .solver import solve
 from .store import JobStore
 from .verify import precheck, verify
@@ -38,10 +39,12 @@ class SolveRequest(BaseModel):
     problem: Problem
     previous: Optional[dict[str, str]] = None  # party id -> table id, from the plan being adjusted
     add_parties: list[Party] = Field(default_factory=list)  # late RSVPs
+    add_relations: list[Relation] = Field(default_factory=list)  # graph edges for the late RSVPs
     remove_party_ids: list[str] = Field(default_factory=list)  # dropouts
     new_party_ids: list[str] = Field(default_factory=list)  # filled in by validate
     move_penalty: int = 500  # reward per guest who stays put
     time_limit: float = 12.0
+    inference: Optional[dict] = None  # rule-engine report, filled in by validate
 
 
 def new_job_id() -> str:
@@ -78,21 +81,35 @@ def step_validate(state: dict, store: JobStore) -> dict:
         for pid in removed:
             previous.pop(pid, None)
         req.new_party_ids = [p.id for p in added]
+        live = {g.id for p in problem.parties for g in p.guests} | {p.id for p in problem.parties}
+        rels = [r for r in problem.relations if r.a in live and r.b in live] + list(req.add_relations)
+        problem = problem.model_copy(update={"relations": rels})
         previous = {pid: tid for pid, tid in previous.items() if pid in {p.id for p in problem.parties}}
 
+    # Strip previously derived facts/rules so the Step Functions state stays well under 256 KiB;
+    # apply_rules() is deterministic and idempotent, so solve and explain recompute them locally.
+    base_problem = problem.model_copy(
+        update={
+            "relations": [r for r in problem.relations if r.source != "inferred"],
+            "constraints": [c for c in problem.constraints if c.source != "rule"],
+        }
+    )
     errors: list[dict] = []
-    if problem.total_guests > MAX_GUESTS or len(problem.parties) > MAX_PARTIES or len(problem.venue.tables) > MAX_TABLES:
+    if base_problem.total_guests > MAX_GUESTS or len(base_problem.parties) > MAX_PARTIES or len(base_problem.venue.tables) > MAX_TABLES:
         errors.append({"kind": "too_large", "message": f"Limits: {MAX_GUESTS} guests, {MAX_PARTIES} households, {MAX_TABLES} tables"})
     else:
-        errors = precheck(problem.normalized())
+        expanded, _ = apply_rules(base_problem)  # knowledge graph -> rule constraints
+        errors = precheck(expanded.normalized())
     if errors:
         _fail(store, job_id, errors)
         return {"job_id": job_id, "ok": False, "errors": errors, "request": {}}
 
-    req.problem = problem
+    req.problem = base_problem
     req.previous = previous or None
     req.add_parties = []
+    req.add_relations = []
     req.remove_party_ids = []
+    req.inference = None
     req.time_limit = max(1.0, min(float(req.time_limit), 60.0))
     return {"job_id": job_id, "ok": True, "errors": [], "request": req.model_dump(mode="json")}
 
@@ -102,11 +119,12 @@ def step_solve(state: dict, variant: str, store: JobStore) -> dict:
     job_id = state["job_id"]
     store.update(job_id, status="SOLVING", step=f"solve:{variant}")
     req = SolveRequest.model_validate(state["request"])
-    problem = req.problem.normalized()
+    expanded, _ = apply_rules(req.problem)
+    problem = expanded.normalized()
     if variant == "minimal":
         res = solve(problem, previous=req.previous, move_penalty=req.move_penalty, time_limit=req.time_limit)
     elif variant == "scratch":
-        res = solve(problem, time_limit=min(req.time_limit, 10.0))
+        res = solve(problem, time_limit=min(req.time_limit, 3.0))  # only a baseline to count moves; 3 s is plenty now
     else:
         res = solve(problem, time_limit=req.time_limit)
     return {"variant": variant, "result": res.to_dict()}
@@ -116,7 +134,8 @@ def step_explain(state: dict, store: JobStore) -> dict:
     job_id = state["job_id"]
     store.update(job_id, status="EXPLAINING", step="explain")
     req = SolveRequest.model_validate(state["request"])
-    problem = req.problem.normalized()
+    expanded, inference = apply_rules(req.problem)
+    problem = expanded.normalized()
     items = state.get("results") or ([state["single"]] if state.get("single") else [])
     variants = {it["variant"]: it["result"] for it in items}
     main = variants.get("minimal") or variants.get("primary")
@@ -147,11 +166,12 @@ def step_explain(state: dict, store: JobStore) -> dict:
         "status": main["status"],
         "assignments": assignments,
         "verify": report,
-        "solve": {k: main[k] for k in ("status", "objective", "best_bound", "wall_time", "n_vars")},
+        "solve": {k: main.get(k) for k in ("status", "objective", "best_bound", "wall_time", "n_vars", "stats")},
         "diff": diff,
         "baseline": baseline,
         "new_party_ids": req.new_party_ids,
-        "problem": problem.model_dump(mode="json"),
+        "inference": inference,
+        "problem": expanded.model_dump(mode="json"),
     }
     if diff is not None:
         result["narrative"] = narrative(problem, diff, baseline["moved_guests"] if baseline else None, problem.total_guests)
@@ -163,6 +183,11 @@ def step_explain(state: dict, store: JobStore) -> dict:
             f"{m['wheelchair_ok']} of {m['wheelchair_parties']} wheelchair households are on the aisle, "
             f"and {m['separate_ok']} of {m['separate_pairs']} 'keep apart' pairs are separated."
         )
+        if m.get("companion_households"):
+            result["narrative"] += (
+                f" From the guest graph: {m['companion_ok']} of {m['companion_households']} households know someone at their table, "
+                f"and {m['affinity_met']} of {m['affinity_pairs']} related pairs share one."
+            )
     store.update(job_id, status="DONE", step="done", result=result)
     return {"job_id": job_id, "ok": True}
 
